@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Course, Lesson
+from lms.models import Course, Lesson
 
 
 @admin.register(Course)

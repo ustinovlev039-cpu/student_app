@@ -1,6 +1,9 @@
+from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.models import PermissionsMixin
 from django.db import models
+from django.db.models import Q
+from django.utils import timezone
 
 
 class UserManager(BaseUserManager):
@@ -33,7 +36,6 @@ class UserManager(BaseUserManager):
 
         return self.create_user(email=email, password=password, **extra_fields)
 
-
 class User(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True, verbose_name="электронная почта")
     phone = models.CharField(max_length=30, blank=True, verbose_name="телефон")
@@ -49,3 +51,34 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def __str__(self):
         return self.email
+
+
+class Payment(models.Model):
+    """Оплата отдельного курса либо отдельного урока"""
+    class PaymentMethod(models.TextChoices):
+        CASH = "cash", "Наличные"
+        TRANSFER = "transfer", "Перевод на счет"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="payments", verbose_name="пользователь")
+    payment_date = models.DateTimeField(default=timezone.now, verbose_name="дата оплаты")
+    paid_course = models.ForeignKey("lms.Course", on_delete=models.SET_NULL, null=True, blank=True, related_name="payments", verbose_name="оплаченный курс")
+    paid_lesson = models.ForeignKey("lms.Lesson", on_delete=models.SET_NULL, null=True, blank=True, related_name="payments", verbose_name="оплаченный урок")
+    amount = models.PositiveIntegerField(verbose_name="сумма оплаты",)
+    payment_method = models.CharField(max_length=10, choices=PaymentMethod.choices, verbose_name="способ оплаты")
+    class Meta:
+        verbose_name = "Платеж"
+        verbose_name_plural = "Платежи"
+        ordering = ["-payment_date"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(paid_course__isnull=False, paid_lesson__isnull=True)
+                    | Q(paid_course__isnull=True, paid_lesson__isnull=False)
+                ),
+                name="payment_has_exactly_one_paid_item",
+            )
+        ]
+
+    def __str__(self):
+        paid_item = self.paid_course or self.paid_lesson
+        return f"{self.user} — {paid_item} — {self.amount} ₽"
