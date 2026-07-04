@@ -1,8 +1,8 @@
 from rest_framework.generics import (ListCreateAPIView, RetrieveUpdateDestroyAPIView)
 from rest_framework.viewsets import ModelViewSet
 
-from .models import Course, Lesson
-from .serializers import CourseSerializer, LessonSerializer
+from lms.models import Course, Lesson
+from lms.serializers import CourseSerializer, LessonSerializer
 
 
 class CourseViewSet(ModelViewSet):
