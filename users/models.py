@@ -1,5 +1,5 @@
-from django.contrib.auth.base_user import BaseUserManager
-from django.contrib.auth.models import AbstractUser
+from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
+from django.contrib.auth.models import PermissionsMixin
 from django.db import models
 
 
@@ -34,13 +34,13 @@ class UserManager(BaseUserManager):
         return self.create_user(email=email, password=password, **extra_fields)
 
 
-class User(AbstractUser):
-    username = None
-
+class User(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True, verbose_name="электронная почта")
     phone = models.CharField(max_length=30, blank=True, verbose_name="телефон")
     city = models.CharField(max_length=100, blank=True, verbose_name="город")
     avatar = models.ImageField(upload_to="avatars/", blank=True, null=True, verbose_name="аватарка")
+    is_staff = models.BooleanField(default=False, verbose_name="статус персонала")
+    is_active = models.BooleanField(default=True, verbose_name="активен")
 
     objects = UserManager()
 
