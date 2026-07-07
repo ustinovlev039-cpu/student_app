@@ -61,6 +61,8 @@ class UserAPITests(APITestCase):
         self.assertEqual(token_response.status_code, status.HTTP_200_OK)
         self.assertIn("access", token_response.data)
         self.assertIn("refresh", token_response.data)
+        self.user.refresh_from_db()
+        self.assertIsNotNone(self.user.last_login)
 
         refresh_response = self.client.post(
             reverse("token-refresh"),

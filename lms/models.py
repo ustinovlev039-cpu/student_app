@@ -23,6 +23,10 @@ class Course(models.Model):
         related_name="courses",
         verbose_name="владелец",
     )
+    updated_at = models.DateTimeField(
+        auto_now=True,
+        verbose_name="дата обновления",
+    )
 
     class Meta:
         verbose_name = "курс"
