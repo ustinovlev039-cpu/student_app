@@ -1,14 +1,25 @@
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.db import IntegrityError, transaction
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
-from lms.models import Course, Lesson, Subscription
+from lms.models import Course, Lesson, Payment, Subscription
 from lms.permissions import MODERATOR_GROUP_NAME
 from lms.serializers import CourseSerializer
+from lms.services.stripe_service import (
+    StripeServiceError,
+    create_checkout_session,
+    create_stripe_price,
+    create_stripe_product,
+    retrieve_checkout_session,
+)
 from lms.validators import validate_youtube_url
 
 
@@ -439,3 +450,273 @@ class LMSPaginationTests(APITestCase):
         )
 
         self.assertEqual(len(response.data["results"]), 20)
+
+
+@override_settings(
+    STRIPE_SECRET_KEY="sk_test_example",
+    STRIPE_CURRENCY="rub",
+    STRIPE_SUCCESS_URL="http://localhost:8000/api/payments/success/",
+    STRIPE_CANCEL_URL="http://localhost:8000/api/payments/cancel/",
+)
+class StripeServiceTests(SimpleTestCase):
+    def setUp(self):
+        self.payment = SimpleNamespace(
+            pk=10,
+            course_id=20,
+            amount=Decimal("1990.00"),
+            currency="rub",
+            course=SimpleNamespace(
+                name="Python",
+                description="Описание курса",
+            ),
+        )
+
+    @patch("lms.services.stripe_service.stripe.Product.create")
+    def test_product_is_created_and_id_is_returned(self, product_create):
+        product_create.return_value = {"id": "prod_test"}
+
+        result = create_stripe_product(self.payment)
+
+        self.assertEqual(result["stripe_product_id"], "prod_test")
+        product_create.assert_called_once_with(
+            name="Python",
+            description="Описание курса",
+            metadata={"payment_id": "10", "course_id": "20"},
+        )
+
+    @patch("lms.services.stripe_service.stripe.Price.create")
+    def test_price_uses_kopecks_and_product_id(self, price_create):
+        price_create.return_value = {"id": "price_test"}
+
+        result = create_stripe_price(self.payment, "prod_test")
+
+        self.assertEqual(result["stripe_price_id"], "price_test")
+        price_create.assert_called_once_with(
+            product="prod_test",
+            unit_amount=199000,
+            currency="rub",
+        )
+
+    @patch("lms.services.stripe_service.stripe.checkout.Session.create")
+    def test_checkout_uses_price_urls_and_returns_ids(self, session_create):
+        session_create.return_value = {
+            "id": "cs_test",
+            "url": "https://checkout.stripe.com/test",
+            "payment_status": "unpaid",
+            "status": "open",
+        }
+
+        result = create_checkout_session(self.payment, "price_test")
+
+        self.assertEqual(result["stripe_session_id"], "cs_test")
+        self.assertEqual(
+            result["payment_url"],
+            "https://checkout.stripe.com/test",
+        )
+        session_create.assert_called_once_with(
+            mode="payment",
+            line_items=[{"price": "price_test", "quantity": 1}],
+            success_url="http://localhost:8000/api/payments/success/",
+            cancel_url="http://localhost:8000/api/payments/cancel/",
+            client_reference_id="10",
+            metadata={"payment_id": "10", "course_id": "20"},
+        )
+
+    @patch("lms.services.stripe_service.stripe.checkout.Session.retrieve")
+    def test_checkout_status_is_returned(self, session_retrieve):
+        session_retrieve.return_value = {
+            "id": "cs_test",
+            "payment_status": "paid",
+            "status": "complete",
+        }
+
+        result = retrieve_checkout_session("cs_test")
+
+        self.assertEqual(result["stripe_payment_status"], "paid")
+        self.assertEqual(result["stripe_session_status"], "complete")
+        session_retrieve.assert_called_once_with(id="cs_test")
+
+    @patch("lms.services.stripe_service.stripe.Product.create")
+    def test_missing_stripe_id_is_an_api_error(self, product_create):
+        product_create.return_value = {}
+
+        with self.assertRaises(StripeServiceError):
+            create_stripe_product(self.payment)
+
+
+@override_settings(STRIPE_CURRENCY="rub")
+class StripePaymentAPITests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(email="payer@example.com")
+        self.other_user = User.objects.create_user(email="other-payer@example.com")
+        self.course = Course.objects.create(
+            name="Платный курс",
+            description="Описание",
+            price=Decimal("1990.00"),
+            owner=self.user,
+        )
+        self.client.force_authenticate(self.user)
+
+    @patch("lms.views.create_checkout_session")
+    @patch("lms.views.create_stripe_price")
+    @patch("lms.views.create_stripe_product")
+    def test_create_returns_link_and_saves_all_data(
+        self,
+        product_create,
+        price_create,
+        session_create,
+    ):
+        product_create.return_value = {"stripe_product_id": "prod_test"}
+        price_create.return_value = {"stripe_price_id": "price_test"}
+        session_create.return_value = {
+            "stripe_session_id": "cs_test",
+            "payment_url": "https://checkout.stripe.com/test",
+            "stripe_payment_status": "unpaid",
+            "stripe_session_status": "open",
+        }
+
+        response = self.client.post(
+            reverse("payment-list"),
+            {"course": self.course.pk},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        payment = Payment.objects.get(pk=response.data["id"])
+        self.assertEqual(payment.user, self.user)
+        self.assertEqual(payment.course, self.course)
+        self.assertEqual(payment.amount, Decimal("1990.00"))
+        self.assertEqual(payment.currency, "rub")
+        self.assertEqual(payment.stripe_product_id, "prod_test")
+        self.assertEqual(payment.stripe_price_id, "price_test")
+        self.assertEqual(payment.stripe_session_id, "cs_test")
+        self.assertEqual(
+            payment.payment_url,
+            "https://checkout.stripe.com/test",
+        )
+        self.assertEqual(response.data["payment_url"], payment.payment_url)
+        product_create.assert_called_once_with(payment)
+        price_create.assert_called_once_with(payment, "prod_test")
+        session_create.assert_called_once_with(payment, "price_test")
+
+    @patch("lms.views.create_stripe_product")
+    def test_stripe_error_marks_local_payment_as_failed(self, product_create):
+        product_create.side_effect = StripeServiceError("Stripe недоступен")
+
+        response = self.client.post(
+            reverse("payment-list"),
+            {"course": self.course.pk},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertEqual(Payment.objects.get().status, Payment.Status.FAILED)
+
+    def test_free_course_cannot_be_paid_through_stripe(self):
+        self.course.price = Decimal("0")
+        self.course.save(update_fields=("price",))
+
+        response = self.client.post(
+            reverse("payment-list"),
+            {"course": self.course.pk},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(Payment.objects.exists())
+
+    @patch("lms.views.retrieve_checkout_session")
+    def test_paid_status_is_synchronized(self, retrieve_session):
+        payment = Payment.objects.create(
+            user=self.user,
+            course=self.course,
+            amount=self.course.price,
+            currency="rub",
+            stripe_session_id="cs_paid",
+        )
+        retrieve_session.return_value = {
+            "stripe_session_id": "cs_paid",
+            "stripe_payment_status": "paid",
+            "stripe_session_status": "complete",
+        }
+
+        response = self.client.get(
+            reverse("payment-status", args=[payment.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.PAID)
+        self.assertEqual(payment.stripe_session_status, "complete")
+
+    @patch("lms.views.retrieve_checkout_session")
+    def test_expired_session_is_synchronized_as_canceled(self, retrieve_session):
+        payment = Payment.objects.create(
+            user=self.user,
+            course=self.course,
+            amount=self.course.price,
+            currency="rub",
+            stripe_session_id="cs_expired",
+        )
+        retrieve_session.return_value = {
+            "stripe_session_id": "cs_expired",
+            "stripe_payment_status": "unpaid",
+            "stripe_session_status": "expired",
+        }
+
+        response = self.client.get(
+            reverse("payment-status", args=[payment.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        payment.refresh_from_db()
+        self.assertEqual(payment.status, Payment.Status.CANCELED)
+
+    def test_user_cannot_read_another_users_payment(self):
+        payment = Payment.objects.create(
+            user=self.other_user,
+            course=self.course,
+            amount=self.course.price,
+            currency="rub",
+        )
+
+        response = self.client.get(
+            reverse("payment-detail", args=[payment.pk])
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+
+class DocumentationAndCallbackTests(APITestCase):
+    def test_documentation_addresses_are_available(self):
+        self.assertEqual(self.client.get(reverse("schema")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("swagger-ui")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("redoc")).status_code, 200)
+
+    def test_schema_contains_payment_and_status_endpoints(self):
+        response = self.client.get(reverse("schema"))
+        schema = response.content.decode()
+
+        self.assertIn("/api/payments/", schema)
+        self.assertIn("/api/payments/{id}/status/", schema)
+        self.assertIn("/api/users/register/", schema)
+
+    def test_payment_callbacks_are_available_without_authentication(self):
+        success_response = self.client.get(reverse("payment-success"))
+        cancel_response = self.client.get(reverse("payment-cancel"))
+
+        self.assertEqual(success_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(cancel_response.status_code, status.HTTP_200_OK)
+
+
+@override_settings(CORS_ALLOWED_ORIGINS=["http://localhost:3000"])
+class CORSTests(APITestCase):
+    def test_preflight_request_returns_cors_headers(self):
+        response = self.client.options(
+            reverse("course-list"),
+            HTTP_ORIGIN="http://localhost:3000",
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD="GET",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response["Access-Control-Allow-Origin"],
+            "http://localhost:3000",
+        )

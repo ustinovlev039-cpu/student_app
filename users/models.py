@@ -59,10 +59,10 @@ class Payment(models.Model):
         CASH = "cash", "Наличные"
         TRANSFER = "transfer", "Перевод на счет"
 
-    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="payments", verbose_name="пользователь")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="legacy_payments", verbose_name="пользователь")
     payment_date = models.DateTimeField(default=timezone.now, verbose_name="дата оплаты")
-    paid_course = models.ForeignKey("lms.Course", on_delete=models.SET_NULL, null=True, blank=True, related_name="payments", verbose_name="оплаченный курс")
-    paid_lesson = models.ForeignKey("lms.Lesson", on_delete=models.SET_NULL, null=True, blank=True, related_name="payments", verbose_name="оплаченный урок")
+    paid_course = models.ForeignKey("lms.Course", on_delete=models.SET_NULL, null=True, blank=True, related_name="legacy_payments", verbose_name="оплаченный курс")
+    paid_lesson = models.ForeignKey("lms.Lesson", on_delete=models.SET_NULL, null=True, blank=True, related_name="legacy_payments", verbose_name="оплаченный урок")
     amount = models.PositiveIntegerField(verbose_name="сумма оплаты",)
     payment_method = models.CharField(max_length=10, choices=PaymentMethod.choices, verbose_name="способ оплаты")
     class Meta:

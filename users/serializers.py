@@ -7,9 +7,29 @@ from rest_framework import serializers
 from users.models import Payment
 
 User = get_user_model()
+
+
+class TokenPairResponseSerializer(serializers.Serializer):
+    access = serializers.CharField(read_only=True)
+    refresh = serializers.CharField(read_only=True)
+
+
+class TokenRefreshResponseSerializer(serializers.Serializer):
+    access = serializers.CharField(read_only=True)
+
+
 class UserRegisterSerializer(serializers.ModelSerializer):
-    password = serializers.CharField(write_only=True, min_length=8, style={"input_type": "password"},)
-    password_confirm = serializers.CharField(write_only=True, min_length=8, style={"input_type": "password"})
+    password = serializers.CharField(
+        write_only=True,
+        min_length=8,
+        style={"input_type": "password"},
+    )
+    password_confirm = serializers.CharField(
+        write_only=True,
+        min_length=8,
+        style={"input_type": "password"},
+    )
+
     class Meta:
         model = User
         fields = (
@@ -41,7 +61,11 @@ class UserRegisterSerializer(serializers.ModelSerializer):
                 }
             )
 
-        candidate = User(email=attrs.get("email"), phone=attrs.get("phone", ""), city=attrs.get("city", ""))
+        candidate = User(
+            email=attrs.get("email"),
+            phone=attrs.get("phone", ""),
+            city=attrs.get("city", ""),
+        )
         try:
             validate_password(attrs["password"], user=candidate)
         except DjangoValidationError as error:
@@ -61,6 +85,8 @@ class UserRegisterSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"email": "Пользователь с таким email уже существует."}
             ) from error
+
+
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
@@ -79,7 +105,7 @@ class UserSerializer(serializers.ModelSerializer):
         return email
 
 
-class PaymentSerializer(serializers.ModelSerializer):
+class LegacyPaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = Payment
         fields = (
@@ -97,7 +123,7 @@ class PaymentSerializer(serializers.ModelSerializer):
         current_course = getattr(self.instance, "paid_course", None)
         current_lesson = getattr(self.instance, "paid_lesson", None)
 
-        paid_course = attrs.get("paid_course",current_course)
+        paid_course = attrs.get("paid_course", current_course)
         paid_lesson = attrs.get("paid_lesson", current_lesson)
 
         if (
