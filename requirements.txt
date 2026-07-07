@@ -1,5 +1,6 @@
 asgiref==3.11.1
 certifi==2026.6.17
+celery[redis]==5.6.3
 charset-normalizer==3.4.7
 coverage==7.15.0
 Django==6.0.6

@@ -1,6 +1,7 @@
 from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404
 from django.conf import settings
+from django.utils import timezone
 from drf_spectacular.utils import (
     OpenApiExample,
     OpenApiParameter,
@@ -42,6 +43,10 @@ from lms.services.stripe_service import (
     create_stripe_price,
     create_stripe_product,
     retrieve_checkout_session,
+)
+from lms.tasks import (
+    send_course_update_email,
+    should_notify_course,
 )
 
 
@@ -195,6 +200,12 @@ class CourseViewSet(ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(owner=self.request.user)
 
+    def perform_update(self, serializer):
+        previous_updated_at = serializer.instance.updated_at
+        course = serializer.save()
+        if should_notify_course(course.pk, previous_updated_at):
+            send_course_update_email.delay_on_commit(course.pk)
+
 
 class LessonListCreateAPIView(ListCreateAPIView):
     """Получение списка уроков и создание нового урока"""
@@ -334,6 +345,35 @@ class LessonRetrieveUpdateDestroyAPIView(RetrieveUpdateDestroyAPIView):
         else:
             permission_classes.append(IsOwnerOrModerator)
         return [permission() for permission in permission_classes]
+
+    def perform_update(self, serializer):
+        previous_course_id = serializer.instance.course_id
+        previous_updated_at = {
+            previous_course_id: Course.objects.values_list(
+                "updated_at",
+                flat=True,
+            ).get(pk=previous_course_id)
+        }
+        lesson = serializer.save()
+
+        course_ids = {previous_course_id, lesson.course_id}
+        if lesson.course_id not in previous_updated_at:
+            previous_updated_at[lesson.course_id] = (
+                Course.objects.values_list(
+                    "updated_at",
+                    flat=True,
+                ).get(pk=lesson.course_id)
+            )
+
+        Course.objects.filter(pk__in=course_ids).update(
+            updated_at=timezone.now()
+        )
+        for course_id in course_ids:
+            if should_notify_course(
+                course_id,
+                previous_updated_at[course_id],
+            ):
+                send_course_update_email.delay_on_commit(course_id)
 
 
 class SubscriptionAPIView(APIView):
