@@ -44,7 +44,7 @@
       "name": "Основы Python",
       "description": "Первый урок курса",
       "preview": null,
-      "video_url": "https://example.com/python-basics",
+      "video_url": "https://youtube.com/watch?v=python-basics",
       "owner": 9001
     }
   },
@@ -56,7 +56,7 @@
       "name": "Основы Django",
       "description": "Первый урок курса",
       "preview": null,
-      "video_url": "https://example.com/django-basics",
+      "video_url": "https://youtube.com/watch?v=django-basics",
       "owner": 9001
     }
   },

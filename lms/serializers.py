@@ -1,8 +1,17 @@
 from rest_framework import serializers
 
-from lms.models import Course, Lesson
+from lms.models import Course, Lesson, Subscription
 from lms.permissions import is_moderator
+from lms.validators import validate_youtube_url
+
+
+class SubscriptionRequestSerializer(serializers.Serializer):
+    course_id = serializers.IntegerField(min_value=1)
+
+
 class LessonSerializer(serializers.ModelSerializer):
+    video_url = serializers.URLField(validators=[validate_youtube_url])
+
     class Meta:
         model = Lesson
         fields = (
@@ -33,6 +42,7 @@ class LessonSerializer(serializers.ModelSerializer):
 class CourseSerializer(serializers.ModelSerializer):
     lessons_count = serializers.SerializerMethodField()
     lessons = LessonSerializer(many=True, read_only=True)
+    is_subscribed = serializers.SerializerMethodField()
 
     class Meta:
         model = Course
@@ -44,8 +54,29 @@ class CourseSerializer(serializers.ModelSerializer):
             "owner",
             "lessons_count",
             "lessons",
+            "is_subscribed",
         )
-        read_only_fields = ("id", "owner", "lessons_count", "lessons")
+        read_only_fields = (
+            "id",
+            "owner",
+            "lessons_count",
+            "lessons",
+            "is_subscribed",
+        )
 
     def get_lessons_count(self, course):
         return course.lessons.count()
+
+    def get_is_subscribed(self, course):
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return False
+
+        annotated_value = getattr(course, "is_subscribed", None)
+        if annotated_value is not None:
+            return annotated_value
+
+        return Subscription.objects.filter(
+            user=request.user,
+            course=course,
+        ).exists()
